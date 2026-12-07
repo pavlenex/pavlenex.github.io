@@ -107,10 +107,10 @@ export async function initGitHubActivity(): Promise<void> {
         btn.setAttribute("aria-pressed", String(btnIdx === activeYearIndex));
       }
 
-      const cell = 11;
-      const gap = 3;
+      const cell = 9.5;
+      const gap = 4.5;
       const step = cell + gap;
-      const topOffset = 17;
+      const topOffset = 16;
       const numWeeks = Math.max(52, cal.weeks.length);
       const width = numWeeks * step - gap;
       const height = topOffset + 7 * step - gap;
@@ -155,7 +155,7 @@ export async function initGitHubActivity(): Promise<void> {
           rect.setAttribute("y", String(topOffset + dow * step));
           rect.setAttribute("width", String(cell));
           rect.setAttribute("height", String(cell));
-          rect.setAttribute("rx", "2.4");
+          rect.setAttribute("rx", "2");
           rect.dataset.level = String(level);
           rect.classList.add("contrib-cell");
 

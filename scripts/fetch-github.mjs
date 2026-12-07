@@ -3,7 +3,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const LOGIN = "pavlenex";
-const MAX_YEARS = 6;
 const MAX_PRS = 5;
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -52,8 +51,7 @@ async function fetchViaGraphQL(token) {
 
   const allYears = (yearsData?.user?.contributionsCollection?.contributionYears ?? [])
     .slice()
-    .sort((a, b) => b - a)
-    .slice(0, MAX_YEARS);
+    .sort((a, b) => b - a);
 
   if (allYears.length === 0) {
     throw new Error("No contribution years returned from GraphQL");
@@ -211,10 +209,14 @@ async function fetchViaPublicEndpoints() {
   });
   const serverDateHeader = probe.headers.get("date");
   const realYear = serverDateHeader ? new Date(serverDateHeader).getUTCFullYear() : currentYear;
+  const userProfile = probe.ok ? await probe.json() : null;
+  const createdYear = userProfile?.created_at
+    ? new Date(userProfile.created_at).getUTCFullYear()
+    : 2017;
 
   const targetYears = [];
-  for (let i = 0; i < MAX_YEARS; i += 1) {
-    targetYears.push(realYear - i);
+  for (let y = realYear; y >= createdYear; y -= 1) {
+    targetYears.push(y);
   }
 
   const years = [];

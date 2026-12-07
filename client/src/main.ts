@@ -330,10 +330,11 @@ if (
 const themeToggle = document.getElementById("theme-toggle");
 if (themeToggle) {
   const syncThemeToggle = () => {
-    themeToggle.setAttribute(
-      "aria-pressed",
-      String(document.documentElement.classList.contains("dark")),
-    );
+    const isDark = document.documentElement.classList.contains("dark");
+    const label = isDark ? "Switch to light theme" : "Switch to dark theme";
+    themeToggle.setAttribute("aria-pressed", String(isDark));
+    themeToggle.setAttribute("aria-label", label);
+    themeToggle.setAttribute("title", label);
   };
 
   syncThemeToggle();
