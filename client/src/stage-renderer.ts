@@ -68,7 +68,7 @@ const rotateAspect = (
 type MeshVertex = {
   u: number;
   v: number;
-  island: number; // 0 = main character, 1..4 = floating companion bots
+  island: number;
   islandCu: number;
   islandCv: number;
 };
@@ -82,7 +82,7 @@ type CharacterAsset = {
   ibo: WebGLBuffer | null;
   vertices: MeshVertex[];
   indexCount: number;
-  posBufferData: Float32Array; // interleaved [x, y, u, v, island] -> 5 floats (20 bytes)
+  posBufferData: Float32Array;
 };
 
 const VERT_CHAR_SRC = `
@@ -187,32 +187,56 @@ type BuiltMesh = {
 };
 
 function buildMeshAndIslands(img: HTMLImageElement, spec: CharacterSpec): BuiltMesh {
-  const meshCols = 46;
-  const meshRows = 58;
+  const meshCols = 48;
+  const meshRows = 60;
 
-  const buildSingleGrid = (): BuiltMesh => {
-    const vertices: MeshVertex[] = [];
-    const idx: number[] = [];
-    const stride = meshCols + 1;
-    for (let r = 0; r <= meshRows; r += 1) {
-      for (let c = 0; c <= meshCols; c += 1) {
-        vertices.push({ u: c / meshCols, v: r / meshRows, island: 0, islandCu: 0.5, islandCv: 0.5 });
+  // Full untrimmed [0..1]x[0..1] grid ensures zero hairline details (antennas, mop strands, hats) can ever be clipped
+  const appendSubGrid = (
+    vertices: MeshVertex[],
+    indices: number[],
+    u0: number,
+    v0: number,
+    u1: number,
+    v1: number,
+    cols: number,
+    rows: number,
+    island: number,
+    cu: number,
+    cv: number,
+  ) => {
+    const baseIdx = vertices.length;
+    const stride = cols + 1;
+    for (let r = 0; r <= rows; r += 1) {
+      const v = v0 + ((v1 - v0) * r) / rows;
+      for (let c = 0; c <= cols; c += 1) {
+        const u = u0 + ((u1 - u0) * c) / cols;
+        vertices.push({ u, v, island, islandCu: cu, islandCv: cv });
       }
     }
-    for (let r = 0; r < meshRows; r += 1) {
-      for (let c = 0; c < meshCols; c += 1) {
-        const i0 = r * stride + c;
+    for (let r = 0; r < rows; r += 1) {
+      for (let c = 0; c < cols; c += 1) {
+        const i0 = baseIdx + r * stride + c;
         const i1 = i0 + 1;
         const i2 = i0 + stride;
         const i3 = i2 + 1;
-        idx.push(i0, i2, i1, i1, i2, i3);
+        indices.push(i0, i2, i1, i1, i2, i3);
       }
     }
-    return { vertices, indices: new Uint16Array(idx), islandMask: null, maskW: 0, maskH: 0 };
   };
 
+  const buildSingleGrid = (): BuiltMesh => {
+    const vertices: MeshVertex[] = [];
+    const indices: number[] = [];
+    appendSubGrid(vertices, indices, 0, 0, 1, 1, meshCols, meshRows, 0, 0.5, 0.5);
+    return { vertices, indices: new Uint16Array(indices), islandMask: null, maskW: 0, maskH: 0 };
+  };
+
+  if (spec.id !== "apricot") {
+    return buildSingleGrid();
+  }
+
   try {
-    // High-precision 220x285 probe cleanly separates disjoint floating companions (Apricot's 4 bots)
+    // High-resolution Voronoi partition for Apricot's 4 independent hovering mini-bots
     const maskW = 220;
     const maskH = 285;
     const totalPx = maskW * maskH;
@@ -231,7 +255,6 @@ function buildMeshAndIslands(img: HTMLImageElement, spec: CharacterSpec): BuiltM
       if (rgba[i * 4 + 3] > 14) solid[i] = 1;
     }
 
-    // 4-connected BFS for connected components
     const rawComp = new Int16Array(totalPx).fill(-1);
     const compAreas: number[] = [];
     const queue = new Int32Array(totalPx);
@@ -278,19 +301,21 @@ function buildMeshAndIslands(img: HTMLImageElement, spec: CharacterSpec): BuiltM
 
     const cidToIsland = new Int16Array(compAreas.length);
     let islandCount = 1;
-    if (spec.id === "apricot") {
-      for (let i = 0; i < compAreas.length; i += 1) {
-        if (i !== mainCid && compAreas[i] >= 120) {
-          cidToIsland[i] = islandCount++;
-        }
+    for (let i = 0; i < compAreas.length; i += 1) {
+      if (i !== mainCid && compAreas[i] >= 120) {
+        cidToIsland[i] = islandCount++;
       }
     }
 
-    // Build Voronoi-dilated pixel ownership map when multiple islands exist
-    let islandMask: Uint8Array | null = null;
-    const islandCentroidsU = new Float32Array(islandCount);
-    const islandCentroidsV = new Float32Array(islandCount);
-    const islandPixelCounts = new Int32Array(islandCount);
+    if (islandCount <= 1) return buildSingleGrid();
+
+    const minU = new Float32Array(islandCount).fill(1);
+    const maxU = new Float32Array(islandCount).fill(0);
+    const minV = new Float32Array(islandCount).fill(1);
+    const maxV = new Float32Array(islandCount).fill(0);
+    const sumU = new Float32Array(islandCount);
+    const sumV = new Float32Array(islandCount);
+    const counts = new Int32Array(islandCount);
 
     const owner = new Int16Array(totalPx).fill(-1);
     let vHead = 0;
@@ -302,117 +327,65 @@ function buildMeshAndIslands(img: HTMLImageElement, spec: CharacterSpec): BuiltM
         const isl = cidToIsland[cid];
         owner[i] = isl;
         queue[vTail++] = i;
-        const x = i % maskW;
-        const y = (i / maskW) | 0;
-        islandCentroidsU[isl] += (x + 0.5) / maskW;
-        islandCentroidsV[isl] += (y + 0.5) / maskH;
-        islandPixelCounts[isl] += 1;
+        const u = ((i % maskW) + 0.5) / maskW;
+        const v = (((i / maskW) | 0) + 0.5) / maskH;
+        sumU[isl] += u;
+        sumV[isl] += v;
+        counts[isl] += 1;
+        if (u < minU[isl]) minU[isl] = u;
+        if (u > maxU[isl]) maxU[isl] = u;
+        if (v < minV[isl]) minV[isl] = v;
+        if (v > maxV[isl]) maxV[isl] = v;
       }
     }
 
-    for (let isl = 0; isl < islandCount; isl += 1) {
-      if (islandPixelCounts[isl] > 0) {
-        islandCentroidsU[isl] /= islandPixelCounts[isl];
-        islandCentroidsV[isl] /= islandPixelCounts[isl];
+    // Flood Voronoi regions across transparent gaps so anti-aliased borders never clip
+    while (vHead < vTail) {
+      const cur = queue[vHead++];
+      const isl = owner[cur];
+      const x = cur % maskW;
+      const y = (cur / maskW) | 0;
+      if (x > 0 && owner[cur - 1] === -1) {
+        owner[cur - 1] = isl;
+        queue[vTail++] = cur - 1;
+      }
+      if (x + 1 < maskW && owner[cur + 1] === -1) {
+        owner[cur + 1] = isl;
+        queue[vTail++] = cur + 1;
+      }
+      if (y > 0 && owner[cur - maskW] === -1) {
+        owner[cur - maskW] = isl;
+        queue[vTail++] = cur - maskW;
+      }
+      if (y + 1 < maskH && owner[cur + maskW] === -1) {
+        owner[cur + maskW] = isl;
+        queue[vTail++] = cur + maskW;
       }
     }
 
-    if (islandCount > 1) {
-      // Multi-source BFS Voronoi flood across transparent air so anti-aliased fringes stay cleanly partitioned
-      while (vHead < vTail) {
-        const cur = queue[vHead++];
-        const isl = owner[cur];
-        const x = cur % maskW;
-        const y = (cur / maskW) | 0;
-        if (x > 0 && owner[cur - 1] === -1) {
-          owner[cur - 1] = isl;
-          queue[vTail++] = cur - 1;
-        }
-        if (x + 1 < maskW && owner[cur + 1] === -1) {
-          owner[cur + 1] = isl;
-          queue[vTail++] = cur + 1;
-        }
-        if (y > 0 && owner[cur - maskW] === -1) {
-          owner[cur - maskW] = isl;
-          queue[vTail++] = cur - maskW;
-        }
-        if (y + 1 < maskH && owner[cur + maskW] === -1) {
-          owner[cur + maskW] = isl;
-          queue[vTail++] = cur + maskW;
-        }
-      }
-
-      islandMask = new Uint8Array(totalPx);
-      for (let i = 0; i < totalPx; i += 1) {
-        islandMask[i] = owner[i] >= 0 ? owner[i] : 0;
-      }
+    const islandMask = new Uint8Array(totalPx);
+    for (let i = 0; i < totalPx; i += 1) {
+      islandMask[i] = owner[i] >= 0 ? owner[i] : 0;
     }
 
-    // Emit trimmed mesh cells per island (46x58 grid)
     const vertices: MeshVertex[] = [];
     const indices: number[] = [];
 
-    for (let isl = 0; isl < islandCount; isl += 1) {
-      const cellOccupied = new Uint8Array(meshCols * meshRows);
-      for (let py = 0; py < maskH; py += 1) {
-        const cy = Math.min(meshRows - 1, ((py * meshRows) / maskH) | 0);
-        const rowBase = py * maskW;
-        for (let px = 0; px < maskW; px += 1) {
-          const cid = rawComp[rowBase + px];
-          if (cid !== -1 && cidToIsland[cid] === isl) {
-            const cx = Math.min(meshCols - 1, ((px * meshCols) / maskW) | 0);
-            cellOccupied[cy * meshCols + cx] = 1;
-          }
-        }
-      }
+    // Full [0..1]x[0..1] mesh for main body (island 0)
+    const c0u = counts[0] > 0 ? sumU[0] / counts[0] : 0.5;
+    const c0v = counts[0] > 0 ? sumV[0] / counts[0] : 0.5;
+    appendSubGrid(vertices, indices, 0, 0, 1, 1, meshCols, meshRows, 0, c0u, c0v);
 
-      // 1-cell margin dilation around occupied mesh cells for anti-aliased edges
-      const dilated = new Uint8Array(meshCols * meshRows);
-      for (let cy = 0; cy < meshRows; cy += 1) {
-        for (let cx = 0; cx < meshCols; cx += 1) {
-          if (!cellOccupied[cy * meshCols + cx]) continue;
-          for (let dy = -1; dy <= 1; dy += 1) {
-            for (let dx = -1; dx <= 1; dx += 1) {
-              const nx = cx + dx;
-              const ny = cy + dy;
-              if (nx >= 0 && nx < meshCols && ny >= 0 && ny < meshRows) {
-                dilated[ny * meshCols + nx] = 1;
-              }
-            }
-          }
-        }
-      }
-
-      const cu = islandCentroidsU[isl];
-      const cv = islandCentroidsV[isl];
-      const vertMap = new Int32Array((meshCols + 1) * (meshRows + 1)).fill(-1);
-      const getVert = (vx: number, vy: number) => {
-        const key = vy * (meshCols + 1) + vx;
-        let idx = vertMap[key];
-        if (idx === -1) {
-          idx = vertices.length;
-          vertMap[key] = idx;
-          vertices.push({
-            u: vx / meshCols,
-            v: vy / meshRows,
-            island: isl,
-            islandCu: cu,
-            islandCv: cv,
-          });
-        }
-        return idx;
-      };
-
-      for (let cy = 0; cy < meshRows; cy += 1) {
-        for (let cx = 0; cx < meshCols; cx += 1) {
-          if (!dilated[cy * meshCols + cx]) continue;
-          const i0 = getVert(cx, cy);
-          const i1 = getVert(cx + 1, cy);
-          const i2 = getVert(cx, cy + 1);
-          const i3 = getVert(cx + 1, cy + 1);
-          indices.push(i0, i2, i1, i1, i2, i3);
-        }
-      }
+    // Generously padded sub-grids for each floating companion bot (islands 1..4)
+    for (let isl = 1; isl < islandCount; isl += 1) {
+      if (counts[isl] === 0) continue;
+      const cu = sumU[isl] / counts[isl];
+      const cv = sumV[isl] / counts[isl];
+      const u0 = clamp(minU[isl] - 0.06, 0, 1);
+      const u1 = clamp(maxU[isl] + 0.06, 0, 1);
+      const v0 = clamp(minV[isl] - 0.06, 0, 1);
+      const v1 = clamp(maxV[isl] + 0.06, 0, 1);
+      appendSubGrid(vertices, indices, u0, v0, u1, v1, 14, 16, isl, cu, cv);
     }
 
     return {
@@ -432,6 +405,8 @@ type FrameRigPose = {
   bounceV: number;
   bodyTilt: number;
   breathScale: number;
+  squashX: number;
+  squashY: number;
   leftStepV: number;
   rightStepV: number;
   leftStepTilt: number;
@@ -440,6 +415,7 @@ type FrameRigPose = {
 
 export class StageRenderer {
   private canvas: HTMLCanvasElement;
+  private stageEl: HTMLElement;
   private gl: WebGLRenderingContext | WebGL2RenderingContext | null = null;
   private isWebGL2 = false;
   private ctx2d: CanvasRenderingContext2D | null = null;
@@ -463,6 +439,7 @@ export class StageRenderer {
   private startTime = performance.now();
   private lastTime = performance.now();
 
+  // Pointer look spring
   private targetPointerX = 0;
   private targetPointerY = 0;
   private pointerX = 0;
@@ -470,19 +447,39 @@ export class StageRenderer {
   private pointerVelX = 0;
   private pointerVelY = 0;
 
-  private specialStart = -100;
-  private specialDuration = 1.5;
+  // Hover & Press springs (continuous C2 velocity, never jump)
+  private targetHover = 0;
+  private hoverVal = 0;
+  private hoverVel = 0;
 
+  private targetPress = 0;
+  private pressVal = 0;
+  private pressVel = 0;
+
+  // Monotonic continuous action phase + smooth spring envelope (zero reset cuts even on rapid clicks!)
+  private actionHoldTimer = 0;
+  private actionEnv = 0;
+  private actionEnvVel = 0;
+  private actionPhase = 0;
+  private popVel = 0;
+  private popVal = 0;
+
+  // Character arrival spring
   private switchStart = -100;
   private switchDir = 1;
 
   private resizeObserver: ResizeObserver | null = null;
-  private cssWidth = 400;
-  private cssHeight = 520;
+  private canvasW = 1000;
+  private canvasH = 800;
+  private stageLeft = 250;
+  private stageTop = 100;
+  private stageW = 500;
+  private stageH = 600;
   private dpr = 1;
 
-  constructor(canvas: HTMLCanvasElement, reducedMotion: boolean) {
+  constructor(canvas: HTMLCanvasElement, stageEl: HTMLElement, reducedMotion: boolean) {
     this.canvas = canvas;
+    this.stageEl = stageEl;
     this.reducedMotion = reducedMotion;
     this.initContext();
     this.setupResizeObserver();
@@ -514,7 +511,17 @@ export class StageRenderer {
 
       if (this.dummyIslandTex) {
         gl.bindTexture(gl.TEXTURE_2D, this.dummyIslandTex);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, 1, 1, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, new Uint8Array([0]));
+        gl.texImage2D(
+          gl.TEXTURE_2D,
+          0,
+          gl.LUMINANCE,
+          1,
+          1,
+          0,
+          gl.LUMINANCE,
+          gl.UNSIGNED_BYTE,
+          new Uint8Array([0]),
+        );
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
       }
@@ -531,13 +538,21 @@ export class StageRenderer {
   }
 
   private syncSize(): boolean {
-    const rect = this.canvas.getBoundingClientRect();
-    if (rect.width < 4 || rect.height < 4) return false;
-    this.cssWidth = rect.width;
-    this.cssHeight = rect.height;
+    const cRect = this.canvas.getBoundingClientRect();
+    const sRect = this.stageEl.getBoundingClientRect();
+    if (cRect.width < 4 || cRect.height < 4 || sRect.width < 4 || sRect.height < 4) {
+      return false;
+    }
+    this.canvasW = cRect.width;
+    this.canvasH = cRect.height;
+    this.stageLeft = sRect.left - cRect.left;
+    this.stageTop = sRect.top - cRect.top;
+    this.stageW = sRect.width;
+    this.stageH = sRect.height;
+
     this.dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const bw = Math.round(this.cssWidth * this.dpr);
-    const bh = Math.round(this.cssHeight * this.dpr);
+    const bw = Math.round(this.canvasW * this.dpr);
+    const bh = Math.round(this.canvasH * this.dpr);
     if (this.canvas.width !== bw || this.canvas.height !== bh) {
       this.canvas.width = bw;
       this.canvas.height = bh;
@@ -556,6 +571,7 @@ export class StageRenderer {
       }
     });
     this.resizeObserver.observe(this.canvas);
+    this.resizeObserver.observe(this.stageEl);
   }
 
   setReducedMotion(reduced: boolean): void {
@@ -565,6 +581,13 @@ export class StageRenderer {
       this.targetPointerY = 0;
       this.pointerX = 0;
       this.pointerY = 0;
+      this.targetHover = 0;
+      this.hoverVal = 0;
+      this.targetPress = 0;
+      this.pressVal = 0;
+      this.actionHoldTimer = 0;
+      this.actionEnv = 0;
+      this.popVal = 0;
     }
     if (this.syncSize()) {
       this.renderFrame(performance.now());
@@ -582,15 +605,21 @@ export class StageRenderer {
     this.targetPointerY = 0;
   }
 
+  setHovered(hovered: boolean): void {
+    if (this.reducedMotion) return;
+    this.targetHover = hovered ? 1 : 0;
+  }
+
+  setPressed(pressed: boolean): void {
+    if (this.reducedMotion) return;
+    this.targetPress = pressed ? 1 : 0;
+  }
+
   triggerSpecial(): void {
     if (this.reducedMotion) return;
-    const nowSec = (performance.now() - this.startTime) / 1000;
-    const elapsed = nowSec - this.specialStart;
-    if (elapsed > 0 && elapsed < this.specialDuration) {
-      this.specialStart = nowSec - 0.18;
-    } else {
-      this.specialStart = nowSec;
-    }
+    // Inject smooth upward spring pop + hold active dance envelope without resetting phase!
+    this.actionHoldTimer = 1.05;
+    this.popVel = 0.58;
     if (!this.running && this.syncSize()) {
       this.renderFrame(performance.now());
     }
@@ -599,6 +628,8 @@ export class StageRenderer {
   async setCharacter(id: CharacterId, animateArrival = true, direction = 1): Promise<void> {
     this.activeId = id;
     this.switchDir = direction >= 0 ? 1 : -1;
+    this.actionHoldTimer = 0;
+    this.targetPress = 0;
     const asset = await this.loadCharacter(id);
     if (this.activeId !== id || !asset) return;
     this.activeAsset = asset;
@@ -752,28 +783,45 @@ export class StageRenderer {
     }
   }
 
-  private stepSprings(dt: number): void {
-    const clampedDt = Math.min(dt, 0.05);
-    const stiffness = 85;
-    const damping = 16;
+  private stepPhysics(dt: number): void {
+    const h = Math.min(dt, 0.04);
 
-    const ax = (this.targetPointerX - this.pointerX) * stiffness - this.pointerVelX * damping;
-    const ay = (this.targetPointerY - this.pointerY) * stiffness - this.pointerVelY * damping;
-    this.pointerVelX += ax * clampedDt;
-    this.pointerVelY += ay * clampedDt;
-    this.pointerX += this.pointerVelX * clampedDt;
-    this.pointerY += this.pointerVelY * clampedDt;
-  }
+    // 1. Pointer look spring
+    const pStiff = 90;
+    const pDamp = 17;
+    this.pointerVelX += ((this.targetPointerX - this.pointerX) * pStiff - this.pointerVelX * pDamp) * h;
+    this.pointerVelY += ((this.targetPointerY - this.pointerY) * pStiff - this.pointerVelY * pDamp) * h;
+    this.pointerX += this.pointerVelX * h;
+    this.pointerY += this.pointerVelY * h;
 
-  private computeSpecialEnvelope(t: number): { env: number; phase: number } {
-    const elapsed = t - this.specialStart;
-    if (elapsed <= 0 || elapsed >= this.specialDuration) {
-      return { env: 0, phase: 0 };
+    // 2. Hover spring (smooth buoyant perk-up)
+    const hStiff = 120;
+    const hDamp = 19;
+    this.hoverVel += ((this.targetHover - this.hoverVal) * hStiff - this.hoverVel * hDamp) * h;
+    this.hoverVal += this.hoverVel * h;
+
+    // 3. Mouse/Pointer Press spring (playful elastic squash & rebound on release)
+    const prStiff = 310;
+    const prDamp = 21;
+    this.pressVel += ((this.targetPress - this.pressVal) * prStiff - this.pressVel * prDamp) * h;
+    this.pressVal += this.pressVel * h;
+
+    // 4. Click Pop spring (upward elastic impulse on click)
+    const popStiff = 210;
+    const popDamp = 15;
+    this.popVel += (-this.popVal * popStiff - this.popVel * popDamp) * h;
+    this.popVal += this.popVel * h;
+
+    // 5. Continuous Click Signature Action envelope & monotonic phase (never jumps!)
+    if (this.actionHoldTimer > 0) {
+      this.actionHoldTimer = Math.max(0, this.actionHoldTimer - h);
     }
-    const p = elapsed / this.specialDuration;
-    const attack = smoothstep(0, 0.22, p);
-    const release = 1 - smoothstep(0.68, 1.0, p);
-    return { env: attack * release, phase: p * Math.PI * 2 };
+    const targetEnv = this.actionHoldTimer > 0 ? 1 : 0;
+    const envStiff = targetEnv > 0.5 ? 115 : 42;
+    const envDamp = targetEnv > 0.5 ? 19 : 13;
+    this.actionEnvVel += ((targetEnv - this.actionEnv) * envStiff - this.actionEnvVel * envDamp) * h;
+    this.actionEnv = clamp(this.actionEnv + this.actionEnvVel * h, 0, 1.15);
+    this.actionPhase += h * (4.2 + 3.2 * this.actionEnv);
   }
 
   private computeArrival(t: number): { offsetX: number; offsetY: number; scale: number; opacity: number } {
@@ -787,20 +835,22 @@ export class StageRenderer {
     const wave = Math.cos(p * Math.PI * 1.65);
     const spring = 1 - decay * wave;
     return {
-      offsetX: (1 - smoothstep(0, 0.85, p)) * 0.035 * this.switchDir,
-      offsetY: (1 - spring) * 0.032,
-      scale: 0.92 + 0.08 * spring,
-      opacity: smoothstep(0, 0.42, p),
+      offsetX: (1 - smoothstep(0, 0.85, p)) * 0.028 * this.switchDir,
+      offsetY: (1 - spring) * 0.026,
+      scale: 0.93 + 0.07 * spring,
+      opacity: smoothstep(0, 0.38, p),
     };
   }
 
-  private computeBodyPose(spec: CharacterSpec, t: number, specEnv: number, specPhase: number): FrameRigPose {
+  private computeBodyPose(spec: CharacterSpec, t: number): FrameRigPose {
     if (this.reducedMotion) {
       return {
         hipSwayU: 0,
         bounceV: 0,
         bodyTilt: 0,
         breathScale: 1,
+        squashX: 1,
+        squashY: 1,
         leftStepV: 0,
         rightStepV: 0,
         leftStepTilt: 0,
@@ -808,18 +858,16 @@ export class StageRenderer {
       };
     }
 
-    const tempoByChar: Record<CharacterId, number> = {
-      avo: 2.35,
-      apricot: 2.15,
-      hatopus: 1.95,
-      pm1: 2.65,
-      routary: 2.25,
-      potato: 2.83,
-    };
-    const w = tempoByChar[spec.id];
-    const s1 = Math.sin(t * w);
-    const c1 = Math.cos(t * w);
-    const s2 = Math.sin(t * w * 2 - 0.35);
+    const specEnv = this.actionEnv;
+    const specPhase = this.actionPhase;
+    const hov = this.hoverVal;
+    const prs = this.pressVal;
+
+    // Locked to 118 BPM groove: 118 / 60 = 1.9667 beats/sec -> half-time sway omega = pi * (118 / 60) = 3.0892 rad/s
+    const baseOmega = Math.PI * (118 / 60);
+    const s1 = Math.sin(t * baseOmega);
+    const c1 = Math.cos(t * baseOmega);
+    const s2 = Math.sin(t * baseOmega * 2 - 0.3);
 
     let swayAmp = 0.015;
     let bounceAmp = 0.009;
@@ -829,54 +877,66 @@ export class StageRenderer {
     if (spec.id === "potato") {
       swayAmp = 0.021;
       bounceAmp = 0.013;
-      tiltAmp = 0.038;
-      stepAmp = 0.018;
+      tiltAmp = 0.036;
+      stepAmp = 0.017;
     } else if (spec.id === "hatopus") {
       swayAmp = 0.013;
-      bounceAmp = 0.011;
-      tiltAmp = 0.02;
+      bounceAmp = 0.010;
+      tiltAmp = 0.020;
       stepAmp = 0.008;
     } else if (spec.id === "avo") {
-      swayAmp = 0.019;
+      swayAmp = 0.018;
       bounceAmp = 0.008;
-      tiltAmp = 0.03;
+      tiltAmp = 0.028;
       stepAmp = 0.011;
     }
 
-    const boost = 1 + specEnv * 1.15;
-    let hipSwayU = s1 * swayAmp * boost + this.pointerX * 0.014;
-    let bounceV = s2 * bounceAmp * boost - this.pointerY * 0.006;
-    let bodyTilt = (s1 * tiltAmp + c1 * 0.006) * boost + this.pointerX * 0.028;
+    const grooveBoost = 1 + hov * 0.22 + specEnv * 0.95;
+    let hipSwayU = s1 * swayAmp * grooveBoost + this.pointerX * (0.013 + hov * 0.006);
+    let bounceV =
+      s2 * bounceAmp * grooveBoost -
+      hov * 0.008 -
+      this.popVal * 0.075 -
+      this.pointerY * (0.005 + hov * 0.003);
+    let bodyTilt =
+      (s1 * tiltAmp + c1 * 0.005) * grooveBoost + this.pointerX * (0.025 + hov * 0.012);
 
     if (spec.id === "pm1" && specEnv > 0.001) {
-      bounceV += -Math.sin(specPhase * 0.5) * 0.038 * specEnv;
-      hipSwayU += Math.sin(specPhase * 2) * 0.018 * specEnv;
+      bounceV -= (0.5 + 0.5 * Math.sin(specPhase)) * 0.026 * specEnv;
+      hipSwayU += Math.sin(specPhase * 1.5) * 0.016 * specEnv;
     }
 
     if (spec.id === "potato" && specEnv > 0.001) {
-      bounceV -= Math.abs(Math.sin(specPhase)) * 0.022 * specEnv;
-      bodyTilt += Math.sin(specPhase * 2) * 0.045 * specEnv;
+      bounceV -= Math.abs(Math.sin(specPhase)) * 0.018 * specEnv;
+      bodyTilt += Math.sin(specPhase * 1.5) * 0.042 * specEnv;
     }
 
-    const leftRaw = Math.max(0, Math.sin(t * w + 0.35));
-    const rightRaw = Math.max(0, Math.sin(t * w + Math.PI + 0.35));
+    // Alternating left & right boot steps synced to 118 BPM
+    const leftRaw = Math.max(0, Math.sin(t * baseOmega + 0.35));
+    const rightRaw = Math.max(0, Math.sin(t * baseOmega + Math.PI + 0.35));
     const leftPulse = leftRaw * leftRaw * (3 - 2 * leftRaw);
     const rightPulse = rightRaw * rightRaw * (3 - 2 * rightRaw);
 
-    const stepBoost = 1 + specEnv * 1.35;
+    const stepBoost = (1 + hov * 0.25 + specEnv * 1.25) * clamp(1 - prs * 0.7, 0.2, 1.2);
     const leftStepV = -leftPulse * stepAmp * stepBoost;
     const rightStepV = -rightPulse * stepAmp * stepBoost;
-    const breathScale = 1 + Math.sin(t * 1.7) * 0.0055 + specEnv * 0.012;
+
+    // Volume-preserving elastic squash on mouse press + subtle stretch on pop rebound!
+    const squashX = 1 + prs * 0.052 - this.popVal * 0.07;
+    const squashY = 1 - prs * 0.056 + this.popVal * 0.085;
+    const breathScale = 1 + Math.sin(t * 1.8) * 0.005 + hov * 0.022 + specEnv * 0.01;
 
     return {
       hipSwayU,
       bounceV,
       bodyTilt,
       breathScale,
+      squashX,
+      squashY,
       leftStepV,
       rightStepV,
-      leftStepTilt: -leftPulse * 0.045 * stepBoost,
-      rightStepTilt: rightPulse * 0.045 * stepBoost,
+      leftStepTilt: -leftPulse * 0.042 * stepBoost,
+      rightStepTilt: rightPulse * 0.042 * stepBoost,
     };
   }
 
@@ -886,45 +946,53 @@ export class StageRenderer {
     aspect: number,
     t: number,
     pose: FrameRigPose,
-    specEnv: number,
-    specPhase: number,
   ): [number, number] {
     let u = vert.u;
     let v = vert.v;
 
     if (this.reducedMotion) return [u, v];
 
-    // 1. Independent floating companion islands (Apricot's 4 mini-bots)
+    const specEnv = this.actionEnv;
+    const specPhase = this.actionPhase;
+    const hov = this.hoverVal;
+    const prs = this.pressVal;
+    const w = Math.PI * (118 / 60);
+
+    // 1. Apricot's 4 independent floating mini-bots
     if (vert.island > 0 && spec.id === "apricot") {
       const cu = vert.islandCu;
       const cv = vert.islandCv;
       const isLeft = cu < 0.5;
       const isTop = cv < 0.5;
 
+      // Press tucks bots slightly closer toward Apricot; hover lifts them perkily
+      const tuckU = (0.52 - cu) * prs * 0.065;
+      const tuckV = (0.48 - cv) * prs * 0.045 - hov * 0.012;
+
       if (isTop && isLeft) {
-        const hoverU = Math.sin(t * 2.1 + 0.4) * 0.014 + Math.sin(specPhase * 2) * 0.026 * specEnv;
-        const hoverV = Math.sin(t * 3.1) * 0.018 - specEnv * 0.024 * Math.sin(specPhase);
-        const bank = Math.cos(t * 2.1 + 0.4) * 0.065 + Math.sin(specPhase * 2) * 0.14 * specEnv;
+        const hoverU = Math.sin(t * 2.2 + 0.4) * (0.014 + hov * 0.005) + Math.sin(specPhase * 1.5) * 0.028 * specEnv + tuckU;
+        const hoverV = Math.sin(t * 3.1) * 0.017 - specEnv * 0.024 * Math.sin(specPhase) + tuckV;
+        const bank = Math.cos(t * 2.2 + 0.4) * 0.065 + Math.sin(specPhase * 1.5) * 0.14 * specEnv;
         [u, v] = rotateAspect(u, v, cu, cv, bank, aspect);
         return [u + hoverU + this.pointerX * 0.018, v + hoverV + this.pointerY * 0.014];
       }
       if (isTop && !isLeft) {
-        const hoverU = Math.cos(t * 1.85 + 1.2) * 0.016 - Math.sin(specPhase * 2) * 0.028 * specEnv;
-        const hoverV = Math.sin(t * 3.7 + 0.9) * 0.016 - specEnv * 0.028 * Math.cos(specPhase);
-        const bank = Math.sin(t * 1.85 + 1.2) * -0.075 - Math.cos(specPhase * 2) * 0.15 * specEnv;
+        const hoverU = Math.cos(t * 1.95 + 1.2) * (0.016 + hov * 0.005) - Math.sin(specPhase * 1.5) * 0.028 * specEnv + tuckU;
+        const hoverV = Math.sin(t * 3.6 + 0.9) * 0.016 - specEnv * 0.026 * Math.cos(specPhase) + tuckV;
+        const bank = Math.sin(t * 1.95 + 1.2) * -0.075 - Math.cos(specPhase * 1.5) * 0.15 * specEnv;
         [u, v] = rotateAspect(u, v, cu, cv, bank, aspect);
         return [u + hoverU + this.pointerX * 0.022, v + hoverV + this.pointerY * 0.016];
       }
       if (!isTop && isLeft) {
-        const hoverU = Math.sin(t * 2.4 + 2.3) * 0.012 + Math.cos(specPhase * 2) * 0.022 * specEnv;
-        const hoverV = Math.cos(t * 3.4 + 1.1) * 0.016 - Math.abs(Math.sin(specPhase)) * 0.03 * specEnv;
-        const bank = Math.sin(t * 2.4 + 2.3) * 0.055 + Math.sin(specPhase * 2) * 0.12 * specEnv;
+        const hoverU = Math.sin(t * 2.5 + 2.3) * (0.012 + hov * 0.004) + Math.cos(specPhase * 1.5) * 0.024 * specEnv + tuckU;
+        const hoverV = Math.cos(t * 3.3 + 1.1) * 0.016 - Math.abs(Math.sin(specPhase)) * 0.028 * specEnv + tuckV;
+        const bank = Math.sin(t * 2.5 + 2.3) * 0.055 + Math.sin(specPhase * 1.5) * 0.12 * specEnv;
         [u, v] = rotateAspect(u, v, cu, cv, bank, aspect);
         return [u + hoverU + this.pointerX * 0.014, v + hoverV + this.pointerY * 0.01];
       }
-      const hop = -Math.abs(Math.sin(t * 2.15 * 2)) * 0.012 * (1 + specEnv * 1.8);
-      const rollU = Math.sin(t * 2.15) * 0.012 * (1 + specEnv * 1.4);
-      const tilt = Math.cos(t * 2.15) * 0.04 * (1 + specEnv * 1.5);
+      const hop = -Math.abs(Math.sin(t * w)) * 0.013 * (1 + hov * 0.3 + specEnv * 1.7) + prs * 0.008;
+      const rollU = Math.sin(t * w * 0.5) * 0.012 * (1 + specEnv * 1.4) + tuckU * 0.5;
+      const tilt = Math.cos(t * w * 0.5) * 0.042 * (1 + specEnv * 1.4);
       [u, v] = rotateAspect(u, v, cu, 0.92, tilt, aspect);
       return [u + rollU + this.pointerX * 0.008, v + hop];
     }
@@ -936,24 +1004,34 @@ export class StageRenderer {
         const wMop = clamp((1 - smoothstep(0.24, 0.36, u)) * (1 - faceShield), 0, 1);
         if (wMop > 0.001) {
           const sweepAngle =
-            (Math.sin(t * 2.35 - 0.65) * 0.055 + Math.sin(specPhase * 2) * 0.13 * specEnv) * wMop;
+            (Math.sin(t * w - 0.65) * 0.055 +
+              hov * 0.032 -
+              prs * 0.05 +
+              Math.sin(specPhase * 1.6) * 0.14 * specEnv) *
+            wMop;
           const sweepSlideU =
-            Math.cos(t * 2.35 - 0.4) * 0.008 * (1 + specEnv * 1.8) * wMop * smoothstep(0.4, 0.92, v);
+            Math.cos(t * w - 0.4) * 0.008 * (1 + specEnv * 1.8) * wMop * smoothstep(0.4, 0.92, v);
           [u, v] = rotateAspect(u, v, 0.29, 0.40, sweepAngle, aspect);
           u += sweepSlideU;
         }
         const wRightHand = capsuleWeight(u, v, 0.72, 0.42, 0.88, 0.56, 0.06, 0.13, aspect) * (1 - faceShield);
         if (wRightHand > 0.001) {
-          const patAngle = (Math.sin(t * 4.7 + 0.8) * 0.06 + Math.sin(specPhase * 3) * 0.14 * specEnv) * wRightHand;
+          const patAngle =
+            (Math.sin(t * w * 2 + 0.8) * 0.058 - hov * 0.035 + prs * 0.06 + Math.sin(specPhase * 2.2) * 0.14 * specEnv) *
+            wRightHand;
           [u, v] = rotateAspect(u, v, 0.71, 0.43, patAngle, aspect);
         }
         const wVac = smoothstep(0.60, 0.69, u) * smoothstep(0.56, 0.66, v);
         if (wVac > 0.001) {
           const purrV =
-            -Math.abs(Math.sin(t * 7.05)) * 0.007 * (1 + specEnv * 2.1) * wVac * (1 - smoothstep(0.86, 0.95, v));
+            -Math.abs(Math.sin(t * w * 2)) *
+            0.007 *
+            (1 + hov * 0.45 + specEnv * 2.0) *
+            wVac *
+            (1 - smoothstep(0.86, 0.95, v));
           const lidPop =
             ellipseWeight(u, v, 0.84, 0.66, 0.11, 0.09, 0.4) *
-            (-0.012 * specEnv * Math.abs(Math.sin(specPhase * 2)));
+            (-(0.004 * hov + 0.014 * specEnv * (0.5 + 0.5 * Math.sin(specPhase * 2))));
           v += purrV + lidPop;
         }
         break;
@@ -964,14 +1042,18 @@ export class StageRenderer {
         const wBaton = capsuleWeight(u, v, 0.21, 0.47, 0.41, 0.08, 0.085, 0.16, aspect) * (1 - faceShield);
         if (wBaton > 0.001) {
           const beatArc =
-            Math.sin(t * 2.15 - 0.45) * 0.075 +
-            Math.sin(t * 4.3) * 0.028 +
-            Math.sin(specPhase * 2) * 0.16 * specEnv;
+            Math.sin(t * w - 0.45) * 0.072 +
+            Math.sin(t * w * 2) * 0.026 -
+            hov * 0.035 +
+            prs * 0.07 +
+            Math.sin(specPhase * 1.6) * 0.16 * specEnv;
           [u, v] = rotateAspect(u, v, 0.27, 0.50, beatArc * wBaton, aspect);
         }
         const wLeftHand = capsuleWeight(u, v, 0.73, 0.55, 0.94, 0.48, 0.07, 0.14, aspect) * (1 - faceShield);
         if (wLeftHand > 0.001) {
-          const cueAngle = (Math.cos(t * 2.15 - 0.3) * 0.065 - Math.sin(specPhase * 2) * 0.14 * specEnv) * wLeftHand;
+          const cueAngle =
+            (Math.cos(t * w - 0.3) * 0.065 - hov * 0.03 + prs * 0.06 - Math.sin(specPhase * 1.6) * 0.14 * specEnv) *
+            wLeftHand;
           [u, v] = rotateAspect(u, v, 0.72, 0.56, cueAngle, aspect);
         }
         break;
@@ -988,9 +1070,14 @@ export class StageRenderer {
           const theta = Math.atan2(dy, dx);
           const radialAmp = smoothstep(0.12, 0.36, dist) * wTentacle;
 
-          const wavePhase = t * 2.5 - dist * 6.2 - theta * 2.0;
-          const juggleWave = specEnv * Math.sin(specPhase * 2 - theta * 2.5) * 0.036;
-          const tangAngle = (Math.sin(wavePhase) * 0.048 + juggleWave * 1.4) * radialAmp;
+          // Hover gently fans all 7 hats outward; press curls them slightly inward!
+          const radialBloom = 1 + (hov * 0.026 - prs * 0.042) * radialAmp;
+          u = 0.48 + (u - 0.48) * radialBloom;
+          v = 0.43 + (v - 0.43) * radialBloom;
+
+          const wavePhase = t * (2.6 + hov * 0.4) - dist * 6.0 - theta * 2.0;
+          const juggleWave = specEnv * Math.sin(specPhase * 1.6 - theta * 2.5) * 0.038;
+          const tangAngle = (Math.sin(wavePhase) * (0.046 + hov * 0.01) + juggleWave * 1.4) * radialAmp;
           const bobV = (Math.cos(wavePhase) * 0.011 - Math.abs(juggleWave) * 0.85) * radialAmp;
 
           [u, v] = rotateAspect(u, v, 0.48, 0.43, tangAngle, aspect);
@@ -1008,13 +1095,21 @@ export class StageRenderer {
         );
         if (wCtrlHigh > 0.001) {
           const cordBounce =
-            (Math.sin(t * 2.65 - 0.8) * 0.065 + Math.sin(specPhase * 3) * 0.14 * specEnv) * wCtrlHigh;
+            (Math.sin(t * w - 0.8) * 0.065 +
+              hov * 0.038 -
+              prs * 0.075 +
+              Math.sin(specPhase * 2.0) * 0.14 * specEnv) *
+            wCtrlHigh;
           [u, v] = rotateAspect(u, v, 0.26, 0.46, cordBounce, aspect);
         }
         const wCtrlLow = clamp(smoothstep(0.70, 0.80, u) * smoothstep(0.42, 0.52, v) * (1 - consoleBody), 0, 1);
         if (wCtrlLow > 0.001) {
           const cordSwing =
-            (Math.cos(t * 2.65 - 0.5) * 0.065 - Math.sin(specPhase * 3) * 0.15 * specEnv) * wCtrlLow;
+            (Math.cos(t * w - 0.5) * 0.065 -
+              hov * 0.04 +
+              prs * 0.075 -
+              Math.sin(specPhase * 2.0) * 0.15 * specEnv) *
+            wCtrlLow;
           [u, v] = rotateAspect(u, v, 0.74, 0.49, cordSwing, aspect);
         }
         break;
@@ -1031,19 +1126,24 @@ export class StageRenderer {
           1,
         );
         if (wHandset > 0.001) {
-          const ringLift = (-0.004 * (0.5 + 0.5 * Math.sin(t * 4.5)) - specEnv * 0.024) * wHandset;
-          const ringBuzz = Math.sin(t * 42) * 0.028 * specEnv * wHandset;
+          const ringLift =
+            (-0.004 * (0.5 + 0.5 * Math.sin(t * w * 2)) - hov * 0.008 + prs * 0.006 - specEnv * 0.025) *
+            wHandset;
+          const ringBuzz = (Math.sin(t * 42) * 0.028 * specEnv + Math.sin(t * 24) * 0.005 * hov) * wHandset;
           [u, v] = rotateAspect(u, v, 0.53, 0.17, ringBuzz, aspect);
           v += ringLift;
         }
         const wDial = ellipseWeight(u, v, 0.435, 0.525, 0.115, 0.095, 0.32);
         if (wDial > 0.001) {
-          const dialSpin = (Math.sin(t * 2.25) * 0.08 + Math.sin(specPhase) * 0.65 * specEnv) * wDial;
+          const dialSpin =
+            (Math.sin(t * w) * 0.08 + hov * 0.12 - prs * 0.18 + Math.sin(specPhase) * 0.65 * specEnv) * wDial;
           [u, v] = rotateAspect(u, v, 0.435, 0.525, dialSpin, aspect);
         }
         const wPlugLeft = clamp((1 - smoothstep(0.22, 0.32, u)) * (1 - smoothstep(0.50, 0.60, v)), 0, 1);
         if (wPlugLeft > 0.001) {
-          const ang = (Math.sin(t * 2.25 - 0.7) * 0.07 + Math.sin(specPhase * 2) * 0.15 * specEnv) * wPlugLeft;
+          const ang =
+            (Math.sin(t * w - 0.7) * 0.07 + hov * 0.035 - prs * 0.065 + Math.sin(specPhase * 1.6) * 0.15 * specEnv) *
+            wPlugLeft;
           [u, v] = rotateAspect(u, v, 0.28, 0.44, ang, aspect);
         }
         const wPlugRight = clamp(
@@ -1052,7 +1152,9 @@ export class StageRenderer {
           1,
         );
         if (wPlugRight > 0.001) {
-          const ang = (Math.cos(t * 2.25 - 0.6) * 0.07 - Math.cos(specPhase * 2) * 0.15 * specEnv) * wPlugRight;
+          const ang =
+            (Math.cos(t * w - 0.6) * 0.07 - hov * 0.035 + prs * 0.065 - Math.cos(specPhase * 1.6) * 0.15 * specEnv) *
+            wPlugRight;
           [u, v] = rotateAspect(u, v, 0.71, 0.47, ang, aspect);
         }
         break;
@@ -1067,7 +1169,11 @@ export class StageRenderer {
         );
         if (wDiscoArm > 0.001) {
           const pump =
-            (Math.sin(t * 2.83 - 0.4) * 0.085 + Math.sin(specPhase * 2) * 0.18 * specEnv) * wDiscoArm;
+            (Math.sin(t * w - 0.4) * 0.085 +
+              hov * 0.045 -
+              prs * 0.08 +
+              Math.sin(specPhase * 1.6) * 0.18 * specEnv) *
+            wDiscoArm;
           [u, v] = rotateAspect(u, v, 0.28, 0.44, pump, aspect);
         }
         const wDrinkArm = clamp(
@@ -1076,8 +1182,8 @@ export class StageRenderer {
           1,
         );
         if (wDrinkArm > 0.001) {
-          const gyroStabilize = -pose.bodyTilt * 0.82 + Math.sin(specPhase * 2) * 0.08 * specEnv;
-          const toastLift = -specEnv * 0.018 * Math.sin(specPhase * 0.5) * wDrinkArm;
+          const gyroStabilize = -pose.bodyTilt * 0.82 - hov * 0.03 + Math.sin(specPhase * 1.5) * 0.07 * specEnv;
+          const toastLift = (-hov * 0.007 - specEnv * 0.02 * (0.5 + 0.5 * Math.sin(specPhase))) * wDrinkArm;
           [u, v] = rotateAspect(u, v, 0.69, 0.46, gyroStabilize * wDrinkArm, aspect);
           v += toastLift;
         }
@@ -1085,7 +1191,7 @@ export class StageRenderer {
       }
     }
 
-    // 3. Grounded Spine & Alternating Foot Kinematics (rigid similarity transform above hipV)
+    // 3. Grounded Spine & Alternating Foot Kinematics
     const groundV = spec.groundV;
     const hipV = groundV - 0.27;
     const upperWeight = smoothstep(groundV - 0.025, hipV, v);
@@ -1116,6 +1222,12 @@ export class StageRenderer {
       v += stepLift;
     }
 
+    // 4. Tactile Squash & Stretch anchored cleanly at the boot soles (groundV)
+    if (Math.abs(pose.squashX - 1) > 1e-4 || Math.abs(pose.squashY - 1) > 1e-4) {
+      u = 0.5 + (u - 0.5) * pose.squashX;
+      v = groundV + (v - groundV) * pose.squashY;
+    }
+
     return [u, v];
   }
 
@@ -1124,24 +1236,31 @@ export class StageRenderer {
     this.lastTime = nowMs;
     const t = (nowMs - this.startTime) / 1000;
 
-    this.stepSprings(dt);
+    this.stepPhysics(dt);
 
     const asset = this.activeAsset;
-    if (!asset || this.cssWidth < 4 || this.cssHeight < 4) return;
+    if (!asset || this.canvasW < 4 || this.canvasH < 4 || this.stageW < 4 || this.stageH < 4) return;
 
     const { spec } = asset;
     const aspect = spec.width / spec.height;
-    const { env: specEnv, phase: specPhase } = this.computeSpecialEnvelope(t);
     const arrival = this.computeArrival(t);
-    const pose = this.computeBodyPose(spec, t, specEnv, specPhase);
+    const pose = this.computeBodyPose(spec, t);
 
-    const cw = this.cssWidth;
-    const ch = this.cssHeight;
-    const fitScale = Math.min((cw * 0.84) / spec.width, (ch * 0.86) / spec.height) * arrival.scale;
+    // Center the character's visible vertical span [topV..groundV] inside #character-stage
+    // while the oversized hero canvas provides abundant headroom on all 4 sides (zero clipping!)
+    const cw = this.canvasW;
+    const ch = this.canvasH;
+    const topV = 0.02;
+    const visibleSpanV = Math.max(0.75, spec.groundV - topV);
+    const fitScale =
+      Math.min((this.stageW * 0.92) / spec.width, (this.stageH * 0.94) / (spec.height * visibleSpanV)) *
+      arrival.scale;
     const drawW = spec.width * fitScale;
     const drawH = spec.height * fitScale;
-    const originX = (cw - drawW) * 0.5 + arrival.offsetX * cw;
-    const originY = ch * 0.94 - drawH * spec.groundV + arrival.offsetY * ch;
+    const visibleDrawH = drawH * visibleSpanV;
+    const originX = this.stageLeft + (this.stageW - drawW) * 0.5 + arrival.offsetX * this.stageW;
+    const originY =
+      this.stageTop + (this.stageH - visibleDrawH) * 0.5 - drawH * topV + arrival.offsetY * this.stageH;
 
     const gl = this.gl;
     if (
@@ -1160,12 +1279,12 @@ export class StageRenderer {
       const toClipX = (px: number) => (px / cw) * 2 - 1;
       const toClipY = (py: number) => 1 - (py / ch) * 2;
 
-      // 1. Contact shadow beneath boots
+      // 1. Grounded contact shadow beneath boots
       const isDark = document.documentElement.classList.contains("dark");
       const shadowCenterU = 0.5 + pose.hipSwayU * 0.45;
       const shadowCenterX = originX + shadowCenterU * drawW;
       const shadowCenterY = originY + (spec.groundV + 0.006) * drawH;
-      const shadowRx = drawW * (spec.id === "avo" ? 0.40 : 0.33);
+      const shadowRx = drawW * (spec.id === "avo" ? 0.40 : 0.33) * pose.squashX;
       const shadowRy = Math.max(10, drawH * 0.042);
 
       const sx0 = toClipX(shadowCenterX - shadowRx);
@@ -1193,7 +1312,10 @@ export class StageRenderer {
       gl.vertexAttribPointer(sPosLoc, 2, gl.FLOAT, false, 16, 0);
       gl.vertexAttribPointer(sUvLoc, 2, gl.FLOAT, false, 16, 8);
 
-      const baseShadowAlpha = (isDark ? 0.52 : 0.22) * arrival.opacity * clamp(1 + pose.bounceV * 8, 0.65, 1.15);
+      const baseShadowAlpha =
+        (isDark ? 0.50 : 0.20) *
+        arrival.opacity *
+        clamp(1 + pose.bounceV * 7 + this.pressVal * 0.18, 0.58, 1.2);
       const leftScale = clamp(1 + pose.leftStepV * 14, 0.62, 1.05);
       const rightScale = clamp(1 + pose.rightStepV * 14, 0.62, 1.05);
 
@@ -1212,7 +1334,7 @@ export class StageRenderer {
       const { vertices, posBufferData } = asset;
       for (let i = 0; i < vertices.length; i += 1) {
         const vert = vertices[i];
-        const [du, dv] = this.deformVertex(vert, spec, aspect, t, pose, specEnv, specPhase);
+        const [du, dv] = this.deformVertex(vert, spec, aspect, t, pose);
         const px = originX + du * drawW;
         const py = originY + dv * drawH;
         const base = i * 5;
@@ -1269,12 +1391,20 @@ export class StageRenderer {
         ? "rgba(0,0,0,0.45)"
         : "rgba(20,19,18,0.16)";
       ctx.beginPath();
-      ctx.ellipse(pivotX, originY + spec.groundV * drawH + 4, drawW * 0.28, 12, 0, 0, Math.PI * 2);
+      ctx.ellipse(
+        pivotX,
+        originY + spec.groundV * drawH + 4,
+        drawW * 0.28 * pose.squashX,
+        12,
+        0,
+        0,
+        Math.PI * 2,
+      );
       ctx.fill();
 
       ctx.translate(pivotX, pivotY);
       ctx.rotate(pose.bodyTilt);
-      ctx.scale(pose.breathScale, pose.breathScale);
+      ctx.scale(pose.breathScale * pose.squashX, pose.breathScale * pose.squashY);
       ctx.drawImage(asset.image, -0.5 * drawW, -spec.groundV * drawH, drawW, drawH);
       ctx.restore();
     }

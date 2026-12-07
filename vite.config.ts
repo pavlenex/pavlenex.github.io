@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import path from "node:path";
-import tailwindcss from "@tailwindcss/vite";
 import { defineConfig, type HtmlTagDescriptor } from "vite";
 
 const partialsDir = path.resolve(import.meta.dirname, "client/partials");
@@ -10,6 +9,7 @@ const csp = [
   "script-src 'self'",
   "style-src 'self'",
   "img-src 'self'",
+  "connect-src 'self'",
   "base-uri 'none'",
   "form-action 'none'",
   "upgrade-insecure-requests",
@@ -17,15 +17,19 @@ const csp = [
 
 export default defineConfig(({ command }) => ({
   plugins: [
-    tailwindcss(),
     {
       name: "html-partials",
       transformIndexHtml: {
         order: "pre" as const,
-        handler: (html: string) =>
-          html.replace(/<!--\s*include:([\w-]+)\s*-->/g, (_match, name: string) =>
-            fs.readFileSync(path.join(partialsDir, `${name}.html`), "utf8").trim(),
-          ),
+        handler: (html: string, ctx: { path: string }) => {
+          const depth = ctx.path.split("/").length - 2;
+          const prefix = depth > 0 ? "../".repeat(depth) : "./";
+          const expand = (source: string): string =>
+            source.replace(/<!--\s*include:([\w-]+)\s*-->/g, (_match, name: string) =>
+              expand(fs.readFileSync(path.join(partialsDir, `${name}.html`), "utf8").trim()),
+            );
+          return expand(html).replaceAll("{{root}}", prefix);
+        },
       },
     },
     {

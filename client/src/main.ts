@@ -1,5 +1,6 @@
 import "./index.css";
-import { CHARACTERS, type CharacterId } from "./characters";
+import { CHARACTERS } from "./characters";
+import { initGitHubActivity } from "./github-activity";
 import { StudioSound } from "./sound";
 import { StageRenderer } from "./stage-renderer";
 
@@ -22,40 +23,24 @@ const detailsToggle = document.getElementById("details-toggle");
 const board = document.getElementById("board");
 if (detailsToggle && board) {
   const details = board.querySelectorAll<HTMLElement>(".detail");
-  const label = document.getElementById("details-toggle-label");
-  const glyph = detailsToggle.querySelector<HTMLElement>(".details-toggle-glyph");
 
-  const setDetailsExpanded = (show: boolean) => {
+  detailsToggle.addEventListener("click", () => {
+    const show = detailsToggle.getAttribute("aria-expanded") === "false";
     for (const el of details) el.hidden = !show;
     board.classList.toggle("is-expanded", show);
     detailsToggle.setAttribute("aria-expanded", String(show));
-    if (label) label.textContent = show ? "Hide details" : "Show details";
-    if (glyph) glyph.textContent = show ? "−" : "+";
-  };
-
-  detailsToggle.addEventListener("click", () => {
-    const isExpanded = detailsToggle.getAttribute("aria-expanded") === "true";
-    setDetailsExpanded(!isExpanded);
+    detailsToggle.textContent = show ? "Hide details" : "Show details";
   });
 }
 
-// 2. Fun Mode — Berd-Inspired Character Studio
-const playMode = document.getElementById("play-mode");
-const siteShell = document.getElementById("site-shell");
-const corporateToggle = document.getElementById("corporate-toggle");
+// 2. Hero Character Stage
+const heroSection = document.getElementById("play-mode");
 const characterStage = document.getElementById("character-stage");
 const characterCanvas = document.getElementById("character-canvas") as HTMLCanvasElement | null;
-const characterPrev = document.getElementById("character-prev");
-const characterNext = document.getElementById("character-next");
-const characterIndexEl = document.getElementById("character-index");
-const characterTraitEl = document.getElementById("character-trait");
 const characterNameEl = document.getElementById("character-name");
 const characterLineEl = document.getElementById("character-line");
-const characterMoveLabel = document.getElementById("character-move-label");
-const characterActionBtn = document.getElementById("character-action-btn");
 const characterStatus = document.getElementById("character-status");
 const playSoundBtn = document.getElementById("play-sound");
-const playSoundLabel = document.getElementById("play-sound-label");
 const characterButtons = Array.from(
   document.querySelectorAll<HTMLButtonElement>("[data-character-index]"),
 );
@@ -63,62 +48,45 @@ const characterButtons = Array.from(
 let stageRenderer: StageRenderer | null = null;
 
 if (
-  playMode &&
-  siteShell &&
-  corporateToggle &&
+  heroSection &&
   characterStage &&
   characterCanvas &&
-  characterPrev &&
-  characterNext &&
-  characterIndexEl &&
-  characterTraitEl &&
   characterNameEl &&
   characterLineEl &&
-  characterMoveLabel &&
-  characterActionBtn &&
   characterStatus &&
-  playSoundBtn &&
-  playSoundLabel
+  playSoundBtn
 ) {
   const reducedMotionQuery = matchMedia("(prefers-reduced-motion: reduce)");
   const sound = new StudioSound();
-  const renderer = new StageRenderer(characterCanvas, reducedMotionQuery.matches);
+  const renderer = new StageRenderer(characterCanvas, characterStage, reducedMotionQuery.matches);
   stageRenderer = renderer;
 
-  const savedSound = readStorage("pv-play-sound");
-  let soundEnabled = savedSound === null ? !reducedMotionQuery.matches : savedSound === "true";
+  let soundEnabled = false;
+  let heroVisible = true;
+  let heroPointerInside = false;
 
-  const legacyMap: Record<string, CharacterId> = {
-    angler: "routary",
-    compost: "apricot",
-  };
-  const rawSavedChar = readStorage("pv-character");
-  const resolvedCharId = rawSavedChar ? (legacyMap[rawSavedChar] ?? rawSavedChar) : null;
+  const savedCharId = readStorage("pv-character");
   let currentIndex = Math.max(
     0,
-    CHARACTERS.findIndex((c) => c.id === resolvedCharId),
+    CHARACTERS.findIndex((c) => c.id === savedCharId),
   );
-
-  const isCorporate = () => document.documentElement.classList.contains("corporate");
-  const isFunMode = () => !isCorporate();
 
   const syncSoundUI = () => {
     playSoundBtn.setAttribute("aria-pressed", String(soundEnabled));
-    playSoundLabel.textContent = soundEnabled ? "Sound on" : "Sound off";
+    playSoundBtn.setAttribute("aria-label", soundEnabled ? "Mute music" : "Play music");
+    playSoundBtn.setAttribute("title", soundEnabled ? "Mute music" : "Play music");
   };
 
-  const setSound = (enabled: boolean, persist = true) => {
+  const setSound = (enabled: boolean) => {
     soundEnabled = enabled;
     syncSoundUI();
-    if (persist) writeStorage("pv-play-sound", String(enabled));
     if (enabled) {
-      if (isFunMode()) {
-        void sound.start().then((ok) => {
-          if (!ok && !sound.isRunning) {
-            // Will unlock on next user gesture if autoplay was deferred
-          }
-        });
-      }
+      void sound.start().then((ok) => {
+        if (!ok) {
+          soundEnabled = false;
+          syncSoundUI();
+        }
+      });
     } else {
       sound.stop();
     }
@@ -131,12 +99,9 @@ if (
     currentIndex = wrapped;
     const character = CHARACTERS[currentIndex];
 
-    playMode.dataset.character = character.id;
-    characterIndexEl.textContent = character.indexLabel;
-    characterTraitEl.textContent = character.trait;
+    heroSection.dataset.character = character.id;
     characterNameEl.textContent = character.name;
     characterLineEl.textContent = character.line;
-    characterMoveLabel.textContent = character.moveLabel;
     characterStage.setAttribute("aria-label", character.actionLabel);
 
     for (const [idx, btn] of characterButtons.entries()) {
@@ -150,9 +115,6 @@ if (
     writeStorage("pv-character", character.id);
     void renderer.setCharacter(character.id, animate, direction);
 
-    if (animate && soundEnabled && isFunMode()) {
-      sound.playSwitchTick();
-    }
     if (announce) {
       characterStatus.textContent = `${character.name}. ${character.line}`;
     }
@@ -162,62 +124,38 @@ if (
     const character = CHARACTERS[currentIndex];
     renderer.triggerSpecial();
     if (soundEnabled) {
-      sound.playCharacterAccent(character.id);
+      sound.playAccent();
     }
     characterStatus.textContent = character.actionAnnouncement;
   };
 
-  const setFunMode = (funMode: boolean, persist = true) => {
-    const corporate = !funMode;
-    document.documentElement.classList.toggle("corporate", corporate);
-    corporateToggle.setAttribute("aria-pressed", String(funMode));
-
-    if (corporate) {
-      playMode.setAttribute("inert", "");
-      playMode.setAttribute("aria-hidden", "true");
-      siteShell.removeAttribute("inert");
-      siteShell.removeAttribute("aria-hidden");
-      renderer.stop();
-      sound.stop();
+  const syncAnimationLoop = () => {
+    if (!document.hidden && heroVisible && !reducedMotionQuery.matches) {
+      renderer.start();
     } else {
-      siteShell.setAttribute("inert", "");
-      siteShell.setAttribute("aria-hidden", "true");
-      playMode.removeAttribute("inert");
-      playMode.removeAttribute("aria-hidden");
-      void renderer.setCharacter(CHARACTERS[currentIndex].id, false, 1);
-      renderer.preloadAll();
-      if (!document.hidden && !reducedMotionQuery.matches) {
-        renderer.start();
-      }
-      if (soundEnabled) {
-        void sound.start();
-      }
-    }
-
-    if (persist) {
-      writeStorage("pv-corporate-mode", String(corporate));
+      renderer.stop();
     }
   };
 
-  // Initial boot
   syncSoundUI();
   selectCharacter(currentIndex, false, false, 1);
-  setFunMode(!isCorporate(), false);
+  renderer.preloadAll();
+  syncAnimationLoop();
 
-  // Unlock WebAudio on first user gesture when Fun Mode starts active
-  const unlockAudio = () => {
-    if (!soundEnabled || isCorporate() || sound.isRunning) return;
-    void sound.start();
-  };
-  document.addEventListener("pointerdown", unlockAudio, { capture: true, passive: true });
-  document.addEventListener("keydown", unlockAudio, { capture: true });
+  if ("IntersectionObserver" in window) {
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          heroVisible = entry.isIntersecting;
+          syncAnimationLoop();
+        }
+      },
+      { rootMargin: "120px 0px" },
+    );
+    io.observe(heroSection);
+  }
 
-  // Controls & Navigation
-  corporateToggle.addEventListener("click", () => setFunMode(!isFunMode()));
   playSoundBtn.addEventListener("click", () => setSound(!soundEnabled));
-  characterPrev.addEventListener("click", () => selectCharacter(currentIndex - 1, true, true, -1));
-  characterNext.addEventListener("click", () => selectCharacter(currentIndex + 1, true, true, 1));
-  characterActionBtn.addEventListener("click", () => triggerCharacterAction());
 
   for (const btn of characterButtons) {
     btn.addEventListener("click", () => {
@@ -230,44 +168,72 @@ if (
     });
   }
 
-  // Smooth pointer look/lean tracking on stage
-  playMode.addEventListener(
+  heroSection.addEventListener("pointerenter", () => {
+    heroPointerInside = true;
+  });
+
+  heroSection.addEventListener(
     "pointermove",
     (event) => {
       if (event.pointerType === "touch") return;
+      heroPointerInside = true;
       const rect = characterStage.getBoundingClientRect();
       if (rect.width < 10 || rect.height < 10) return;
-      const nx = ((event.clientX - (rect.left + rect.width * 0.5)) / (rect.width * 0.5));
-      const ny = ((event.clientY - (rect.top + rect.height * 0.5)) / (rect.height * 0.5));
+      const nx = (event.clientX - (rect.left + rect.width * 0.5)) / (rect.width * 0.5);
+      const ny = (event.clientY - (rect.top + rect.height * 0.5)) / (rect.height * 0.5);
       renderer.setPointer(nx, ny);
     },
     { passive: true },
   );
 
-  playMode.addEventListener("pointerleave", () => renderer.resetPointer());
+  heroSection.addEventListener("pointerleave", () => {
+    heroPointerInside = false;
+    renderer.resetPointer();
+    renderer.setHovered(false);
+    renderer.setPressed(false);
+  });
 
-  // Stage click & touch swipe
   let swipePointer: number | null = null;
   let swipeStartX = 0;
   let swipeStartY = 0;
   let swipeTravel = 0;
   let suppressStageClick = false;
 
-  characterStage.addEventListener("click", () => {
-    if (suppressStageClick) {
-      suppressStageClick = false;
-      return;
+  characterStage.addEventListener("pointerenter", (event) => {
+    if (event.pointerType !== "touch") {
+      renderer.setHovered(true);
     }
-    triggerCharacterAction();
+  });
+
+  characterStage.addEventListener("pointerleave", (event) => {
+    if (event.pointerType !== "touch") {
+      renderer.setHovered(false);
+      if (swipePointer === null) renderer.setPressed(false);
+    }
+  });
+
+  characterStage.addEventListener("focus", () => renderer.setHovered(true));
+  characterStage.addEventListener("blur", () => {
+    renderer.setHovered(false);
+    renderer.setPressed(false);
   });
 
   characterStage.addEventListener("pointerdown", (event) => {
-    if (!event.isPrimary || event.pointerType === "mouse") return;
-    swipePointer = event.pointerId;
-    swipeStartX = event.clientX;
-    swipeStartY = event.clientY;
-    swipeTravel = 0;
-    characterStage.setPointerCapture(event.pointerId);
+    if (!event.isPrimary) return;
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    renderer.setPressed(true);
+
+    if (event.pointerType !== "mouse") {
+      swipePointer = event.pointerId;
+      swipeStartX = event.clientX;
+      swipeStartY = event.clientY;
+      swipeTravel = 0;
+      characterStage.setPointerCapture(event.pointerId);
+    }
+  });
+
+  window.addEventListener("pointerup", () => {
+    renderer.setPressed(false);
   });
 
   characterStage.addEventListener("pointermove", (event) => {
@@ -276,9 +242,13 @@ if (
       swipeTravel,
       Math.hypot(event.clientX - swipeStartX, event.clientY - swipeStartY),
     );
+    if (swipeTravel > 18) {
+      renderer.setPressed(false);
+    }
   });
 
   characterStage.addEventListener("pointerup", (event) => {
+    renderer.setPressed(false);
     if (event.pointerId !== swipePointer) return;
     const dx = event.clientX - swipeStartX;
     const dy = event.clientY - swipeStartY;
@@ -292,49 +262,66 @@ if (
         suppressStageClick = false;
       }, 80);
     }
-    if (Math.abs(dx) > 42 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+    if (Math.abs(dx) > 38 && Math.abs(dx) > Math.abs(dy) * 1.2) {
       const step = dx < 0 ? 1 : -1;
       selectCharacter(currentIndex + step, true, true, step);
     }
   });
 
   characterStage.addEventListener("pointercancel", (event) => {
+    renderer.setPressed(false);
     swipePointer = null;
     if (characterStage.hasPointerCapture(event.pointerId)) {
       characterStage.releasePointerCapture(event.pointerId);
     }
   });
 
-  // Keyboard navigation in Fun Mode
+  characterStage.addEventListener("keydown", (event) => {
+    if (event.key === " " || event.key === "Enter") {
+      renderer.setPressed(true);
+    }
+  });
+
+  characterStage.addEventListener("keyup", (event) => {
+    if (event.key === " " || event.key === "Enter") {
+      renderer.setPressed(false);
+    }
+  });
+
+  characterStage.addEventListener("click", () => {
+    if (suppressStageClick) {
+      suppressStageClick = false;
+      return;
+    }
+    triggerCharacterAction();
+  });
+
   document.addEventListener("keydown", (event) => {
-    if (isCorporate() || event.altKey || event.ctrlKey || event.metaKey) return;
-    if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
-      event.preventDefault();
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    const active = document.activeElement;
+    const focusedInside = active ? heroSection.contains(active) : false;
+    if (!heroPointerInside && !focusedInside) return;
+
+    event.preventDefault();
+    if (event.key === "ArrowLeft") {
       selectCharacter(currentIndex - 1, true, true, -1);
-    } else if (event.key === "ArrowRight" || event.key === "ArrowDown") {
-      event.preventDefault();
+    } else {
       selectCharacter(currentIndex + 1, true, true, 1);
     }
   });
 
-  // Reduced motion listener
   reducedMotionQuery.addEventListener("change", () => {
     renderer.setReducedMotion(reducedMotionQuery.matches);
-    if (reducedMotionQuery.matches) {
-      renderer.stop();
-    } else if (isFunMode() && !document.hidden) {
-      renderer.start();
-    }
+    syncAnimationLoop();
   });
 
-  // Pause rendering and audio when tab is hidden
   document.addEventListener("visibilitychange", () => {
+    syncAnimationLoop();
     if (document.hidden) {
-      renderer.stop();
       sound.suspend();
-    } else if (isFunMode()) {
-      if (!reducedMotionQuery.matches) renderer.start();
-      if (soundEnabled) sound.resume();
+    } else if (soundEnabled) {
+      sound.resume();
     }
   });
 }
@@ -354,7 +341,9 @@ if (themeToggle) {
     const dark = document.documentElement.classList.toggle("dark");
     writeStorage("pv-theme", dark ? "dark" : "light");
     syncThemeToggle();
-    // Refresh static stage frame if reduced motion is active
     stageRenderer?.setReducedMotion(matchMedia("(prefers-reduced-motion: reduce)").matches);
   });
 }
+
+// 4. GitHub Multi-Year Contributions & Pull Requests
+void initGitHubActivity();
