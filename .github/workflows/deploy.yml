@@ -33,7 +33,7 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Refresh GitHub contributions and PRs
+      - name: Refresh open-source PRs and repositories
         env:
           GITHUB_TOKEN: ${{ secrets.GH_READ_TOKEN || secrets.GITHUB_TOKEN }}
         run: node scripts/fetch-github.mjs || echo "GitHub API unavailable; falling back to committed github.json snapshot"

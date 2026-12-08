@@ -1,55 +1,38 @@
-type DayTuple = [date: string, count: number, level: number];
-
-type YearCalendar = {
-  year: number;
-  total: number;
-  weeks: DayTuple[][];
-};
+type PullRequestState = "open" | "merged";
+type FilterMode = "all" | PullRequestState;
 
 type PullRequestItem = {
   title: string;
   url: string;
   number: number;
   repo: string;
-  state: "open" | "merged" | "closed";
-  date: string;
+  state: PullRequestState;
+};
+
+type RepositoryItem = {
+  repo: string;
+  url: string;
 };
 
 type GitHubPayload = {
   updatedAt: string;
   login: string;
-  years: YearCalendar[];
   pullRequests: PullRequestItem[];
+  repositories: RepositoryItem[];
 };
 
 const SVG_NS = "http://www.w3.org/2000/svg";
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const VISIBLE_PR_COUNT = 6;
 
 const makeSvg = <K extends keyof SVGElementTagNameMap>(tag: K): SVGElementTagNameMap[K] =>
   document.createElementNS(SVG_NS, tag);
 
-function formatDayLabel(dateIso: string, count: number): string {
-  const [y, m, d] = dateIso.split("-").map(Number);
-  const monthName = MONTHS[(m || 1) - 1] ?? "";
-  const noun = count === 1 ? "contribution" : "contributions";
-  const prefix = count > 0 ? `${count.toLocaleString("en-US")} ${noun}` : "No contributions";
-  return `${prefix} on ${monthName} ${d}, ${y}`;
-}
-
-function formatShortDate(iso: string): string {
-  const dt = new Date(iso);
-  if (Number.isNaN(dt.getTime())) return "";
-  const m = MONTHS[dt.getUTCMonth()] ?? "";
-  const d = dt.getUTCDate();
-  return `${m} ${d}`;
-}
-
-function createPrIcon(state: PullRequestItem["state"]): SVGSVGElement {
+function createPrIcon(state: PullRequestState): SVGSVGElement {
   const svg = makeSvg("svg");
   svg.setAttribute("viewBox", "0 0 16 16");
   svg.setAttribute("fill", "currentColor");
   svg.setAttribute("aria-hidden", "true");
-  svg.classList.add("pr-icon", `pr-icon-${state}`);
+  svg.classList.add("pr-icon");
 
   const path = makeSvg("path");
   if (state === "merged") {
@@ -67,14 +50,16 @@ function createPrIcon(state: PullRequestItem["state"]): SVGSVGElement {
   return svg;
 }
 
-export async function initGitHubActivity(): Promise<void> {
-  const section = document.getElementById("activity-section");
-  const summaryEl = document.getElementById("activity-summary");
-  const yearsNav = document.getElementById("activity-years");
-  const calendarHost = document.getElementById("activity-calendar");
-  const listHost = document.getElementById("activity-list");
+const isSafeGitHubUrl = (value: unknown): value is string =>
+  typeof value === "string" && value.startsWith("https://github.com/");
 
-  if (!section || !summaryEl || !yearsNav || !calendarHost || !listHost) return;
+export async function initGitHubActivity(): Promise<void> {
+  const section = document.getElementById("oss-section");
+  const prListHost = document.getElementById("oss-pr-list");
+  const repoListHost = document.getElementById("oss-repo-list");
+  const filtersHost = document.getElementById("oss-filters");
+
+  if (!section || !prListHost || !repoListHost || !filtersHost) return;
 
   try {
     const res = await fetch("./github.json", { credentials: "same-origin" });
@@ -82,153 +67,135 @@ export async function initGitHubActivity(): Promise<void> {
       section.hidden = true;
       return;
     }
+
     const data = (await res.json()) as GitHubPayload;
-    if (!Array.isArray(data.years) || data.years.length === 0) {
+    const validPrs = Array.isArray(data.pullRequests)
+      ? data.pullRequests.filter(
+          (pr): pr is PullRequestItem =>
+            isSafeGitHubUrl(pr?.url) && (pr.state === "open" || pr.state === "merged"),
+        )
+      : [];
+
+    const validRepos = Array.isArray(data.repositories)
+      ? data.repositories.filter(
+          (item): item is RepositoryItem =>
+            isSafeGitHubUrl(item?.url) && typeof item.repo === "string" && item.repo.includes("/"),
+        )
+      : [];
+
+    if (validPrs.length === 0 && validRepos.length === 0) {
       section.hidden = true;
       return;
     }
 
-    let activeYearIndex = 0;
+    let currentFilter: FilterMode = "all";
+    const filterButtons = Array.from(
+      filtersHost.querySelectorAll<HTMLButtonElement>("[data-filter]"),
+    );
 
-    const getDefaultSummary = (cal: YearCalendar) => {
-      const noun = cal.total === 1 ? "contribution" : "contributions";
-      return `${cal.total.toLocaleString("en-US")} ${noun} in ${cal.year}`;
+    const renderPrs = (filter: FilterMode) => {
+      currentFilter = filter;
+      for (const btn of filterButtons) {
+        btn.setAttribute("aria-pressed", String(btn.dataset.filter === currentFilter));
+      }
+
+      const filtered =
+        currentFilter === "all"
+          ? validPrs
+          : validPrs.filter((pr) => pr.state === currentFilter);
+
+      const slice = filtered.slice(0, VISIBLE_PR_COUNT);
+      prListHost.replaceChildren();
+
+      for (const pr of slice) {
+        const row = document.createElement("article");
+        row.className = "pr-row";
+
+        const icon = createPrIcon(pr.state);
+
+        const body = document.createElement("div");
+        body.className = "pr-body";
+
+        const link = document.createElement("a");
+        link.className = "pr-title";
+        link.href = pr.url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = pr.title;
+
+        const meta = document.createElement("p");
+        meta.className = "pr-meta";
+
+        const repoSpan = document.createElement("span");
+        repoSpan.className = "pr-repo";
+        repoSpan.textContent = `${pr.repo} #${pr.number}`;
+
+        const sepSpan = document.createElement("span");
+        sepSpan.className = "pr-dot";
+        sepSpan.setAttribute("aria-hidden", "true");
+        sepSpan.textContent = " · ";
+
+        const stateSpan = document.createElement("span");
+        stateSpan.className = "pr-state";
+        stateSpan.textContent = pr.state === "merged" ? "Merged" : "Open";
+
+        meta.append(repoSpan, sepSpan, stateSpan);
+        body.append(link, meta);
+        row.append(icon, body);
+        prListHost.append(row);
+      }
     };
 
-    const renderCalendar = (index: number) => {
-      activeYearIndex = index;
-      const cal = data.years[activeYearIndex];
-      if (!cal) return;
-
-      const defaultSummary = getDefaultSummary(cal);
-      summaryEl.textContent = defaultSummary;
-
-      for (const [btnIdx, btn] of Array.from(yearsNav.querySelectorAll("button")).entries()) {
-        btn.setAttribute("aria-pressed", String(btnIdx === activeYearIndex));
-      }
-
-      const cell = 9.5;
-      const gap = 4.5;
-      const step = cell + gap;
-      const topOffset = 16;
-      const numWeeks = Math.max(52, cal.weeks.length);
-      const width = numWeeks * step - gap;
-      const height = topOffset + 7 * step - gap;
-
-      const svg = makeSvg("svg");
-      svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
-      svg.setAttribute("role", "img");
-      svg.setAttribute("aria-label", `${cal.year} GitHub contribution calendar: ${defaultSummary}`);
-      svg.classList.add("contrib-svg");
-
-      // Month headers across Jan..Dec
-      let lastMonth = -1;
-      let lastMonthX = -40;
-      for (let w = 0; w < cal.weeks.length; w += 1) {
-        const week = cal.weeks[w];
-        if (!week || week.length === 0) continue;
-        // Look for first day of week (or day 1 of a month inside this week)
-        const firstOfMonth = week.find((d) => d[0].endsWith("-01")) ?? (w === 0 ? week[0] : null);
-        if (!firstOfMonth) continue;
-        const m = Number(firstOfMonth[0].slice(5, 7)) - 1;
-        const x = w * step;
-        if (m >= 0 && m < 12 && m !== lastMonth && x - lastMonthX >= 26) {
-          const text = makeSvg("text");
-          text.setAttribute("x", String(x));
-          text.setAttribute("y", "11");
-          text.classList.add("contrib-month");
-          text.textContent = MONTHS[m];
-          svg.append(text);
-          lastMonth = m;
-          lastMonthX = x;
-        }
-      }
-
-      const cellsGroup = makeSvg("g");
-      for (let w = 0; w < cal.weeks.length; w += 1) {
-        const week = cal.weeks[w];
-        for (const [date, count, rawLevel] of week) {
-          const dow = new Date(`${date}T00:00:00Z`).getUTCDay();
-          const level = Math.max(0, Math.min(4, Number(rawLevel) || 0));
-          const rect = makeSvg("rect");
-          rect.setAttribute("x", String(w * step));
-          rect.setAttribute("y", String(topOffset + dow * step));
-          rect.setAttribute("width", String(cell));
-          rect.setAttribute("height", String(cell));
-          rect.setAttribute("rx", "2");
-          rect.dataset.level = String(level);
-          rect.classList.add("contrib-cell");
-
-          const label = formatDayLabel(date, count);
-          rect.addEventListener("pointerenter", () => {
-            summaryEl.textContent = label;
-          });
-          cellsGroup.append(rect);
-        }
-      }
-
-      svg.addEventListener("pointerleave", () => {
-        summaryEl.textContent = defaultSummary;
-      });
-
-      svg.append(cellsGroup);
-      calendarHost.replaceChildren(svg);
-    };
-
-    // Build Year Selector Pills
-    yearsNav.replaceChildren();
-    data.years.forEach((cal, idx) => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "year-pill";
-      btn.textContent = String(cal.year);
-      btn.setAttribute("aria-pressed", String(idx === 0));
+    for (const btn of filterButtons) {
       btn.addEventListener("click", () => {
-        if (idx !== activeYearIndex) {
-          renderCalendar(idx);
+        const next = btn.dataset.filter as FilterMode | undefined;
+        if (next && next !== currentFilter) {
+          renderPrs(next);
         }
       });
-      yearsNav.append(btn);
-    });
+    }
 
-    renderCalendar(0);
+    renderPrs("all");
 
-    // Build Recent Pull Requests List
-    listHost.replaceChildren();
-    const validPrs = Array.isArray(data.pullRequests)
-      ? data.pullRequests.filter(
-          (pr) => typeof pr.url === "string" && pr.url.startsWith("https://github.com/"),
-        )
-      : [];
+    repoListHost.replaceChildren();
+    for (const item of validRepos) {
+      const slashIndex = item.repo.indexOf("/");
+      const owner = item.repo.slice(0, slashIndex);
+      const name = item.repo.slice(slashIndex + 1);
 
-    for (const pr of validPrs) {
-      const row = document.createElement("article");
-      row.className = "pr-row";
+      const li = document.createElement("li");
+      li.className = "repo-item";
 
-      const left = document.createElement("div");
-      left.className = "pr-main";
+      const a = document.createElement("a");
+      a.className = "repo-link";
+      a.href = item.url;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
 
-      const icon = createPrIcon(pr.state);
+      const textWrap = document.createElement("span");
+      textWrap.className = "repo-text";
 
-      const link = document.createElement("a");
-      link.className = "pr-title";
-      link.href = pr.url;
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-      link.textContent = pr.title;
+      const ownerSpan = document.createElement("span");
+      ownerSpan.className = "repo-owner";
+      ownerSpan.textContent = owner;
 
-      const repoSpan = document.createElement("span");
-      repoSpan.className = "pr-repo";
-      repoSpan.textContent = `${pr.repo} #${pr.number}`;
+      const slashSpan = document.createElement("span");
+      slashSpan.className = "repo-slash";
+      slashSpan.textContent = " / ";
 
-      left.append(icon, link, repoSpan);
+      const nameSpan = document.createElement("span");
+      nameSpan.className = "repo-name";
+      nameSpan.textContent = name;
 
-      const dateSpan = document.createElement("span");
-      dateSpan.className = "pr-date";
-      dateSpan.textContent = formatShortDate(pr.date);
+      const arrowSpan = document.createElement("span");
+      arrowSpan.className = "repo-arrow";
+      arrowSpan.setAttribute("aria-hidden", "true");
+      arrowSpan.textContent = "↗";
 
-      row.append(left, dateSpan);
-      listHost.append(row);
+      textWrap.append(ownerSpan, slashSpan, nameSpan);
+      a.append(textWrap, arrowSpan);
+      li.append(a);
+      repoListHost.append(li);
     }
 
     section.hidden = false;

@@ -236,20 +236,37 @@
           </div>
         </section>
 
-        <section id="activity-section" class="activity-section" aria-labelledby="activity-heading">
-          <header class="activity-head">
-            <div class="activity-title-group">
-              <h2 id="activity-heading" class="activity-heading">Activity</h2>
-              <span id="activity-summary" class="activity-summary"></span>
-            </div>
-            <div id="activity-years" class="activity-years" role="group" aria-label="Contribution year"></div>
-          </header>
+        <section id="oss-section" class="oss-section" aria-label="Open-source work">
+          <div class="oss-grid">
+            <section class="oss-prs" aria-labelledby="oss-prs-heading">
+              <header class="oss-col-head">
+                <h2 id="oss-prs-heading" class="oss-heading">Latest pull requests</h2>
+                <div id="oss-filters" class="oss-filters" role="group" aria-label="Filter pull requests">
+                  <button type="button" class="oss-filter-btn" data-filter="all" aria-pressed="true">All</button>
+                  <span class="oss-filter-sep" aria-hidden="true">&middot;</span>
+                  <button type="button" class="oss-filter-btn" data-filter="open" aria-pressed="false">Open</button>
+                  <span class="oss-filter-sep" aria-hidden="true">&middot;</span>
+                  <button type="button" class="oss-filter-btn" data-filter="merged" aria-pressed="false">Merged</button>
+                </div>
+              </header>
+              <div id="oss-pr-list" class="oss-pr-list"></div>
+            </section>
 
-          <div class="activity-calendar-scroll">
-            <div id="activity-calendar" class="activity-calendar"></div>
+            <aside class="oss-repos" aria-labelledby="oss-repos-heading">
+              <header class="oss-col-head">
+                <h2 id="oss-repos-heading" class="oss-heading">Contributed to</h2>
+              </header>
+              <ul id="oss-repo-list" class="oss-repo-list"></ul>
+              <a
+                href="https://github.com/pulls?q=is%3Apr+author%3Apavlenex+is%3Apublic"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="oss-more-link"
+              >
+                View all on GitHub <span aria-hidden="true">&rarr;</span>
+              </a>
+            </aside>
           </div>
-
-          <div id="activity-list" class="activity-list" aria-label="Recent pull requests"></div>
         </section>
       </main>
 
